@@ -1,0 +1,191 @@
+import groovy.json.JsonSlurper
+
+buildscript {
+    repositories {
+        ivy {
+            url System.getenv('APPDATA') + '/.minecraft/libraries'
+            layout 'pattern', {
+                artifact '[organisation]/[module]/[revision]/[artifact]-[revision](-[classifier]).[ext]'
+                ivy '[organisation]/[module]/[revision]/ivy-[revision].xml'
+            }
+        }
+        mavenCentral()
+        maven {
+            name = "mavenCentralHttps"
+            url = "https://repo1.maven.org/maven2"
+        }
+        maven {
+            name = "forge"
+            url = "https://maven.minecraftforge.net"
+        }
+    }
+    dependencies {
+        classpath 'net.minecraftforge.gradle:ForgeGradle:1.0-SNAPSHOT'
+    }
+}
+
+apply plugin: 'forge'
+
+version = "1.6.4-alpha.1"
+group = "de.maxhenkel.voicechat"
+archivesBaseName = "simple-voice-chat-1.6.4"
+
+def originalConcentusJar = file('libs/concentus-1.0.1.jar')
+def downgradedConcentusJar = file('libs/concentus-1.0.1-java6.jar')
+def classVersionDowngraderSource = file('../tools/ClassVersionDowngrader.java')
+
+repositories {
+    ivy {
+        url System.getenv('APPDATA') + '/.minecraft/libraries'
+        layout 'pattern', {
+            artifact '[organisation]/[module]/[revision]/[artifact]-[revision](-[classifier]).[ext]'
+            ivy '[organisation]/[module]/[revision]/ivy-[revision].xml'
+        }
+    }
+    mavenCentral()
+    maven {
+        name = "mavenCentralHttps"
+        url = "https://repo1.maven.org/maven2"
+    }
+    maven {
+        name = "forge"
+        url = "https://maven.minecraftforge.net"
+    }
+}
+
+configurations {
+    shade
+    compile.extendsFrom(shade)
+}
+
+dependencies {
+    shade files(downgradedConcentusJar)
+}
+
+configurations.all {
+    resolutionStrategy.eachDependency { details ->
+        if (details.requested.group == 'net.sourceforge.argo' && details.requested.name == 'argo' && details.requested.version == '2.25') {
+            details.useTarget 'argo:argo:2.25_fixed'
+        }
+    }
+}
+
+minecraft {
+	version = "1.6.4-9.11.1.964"
+}
+
+task prepareBundledConcentus {
+    inputs.file originalConcentusJar
+    inputs.file classVersionDowngraderSource
+    outputs.file downgradedConcentusJar
+
+    doLast {
+        def toolOutputDir = new File(buildDir, 'tools')
+        ant.mkdir(dir: toolOutputDir)
+        ant.javac(
+                srcdir: classVersionDowngraderSource.parentFile.absolutePath,
+                destdir: toolOutputDir.absolutePath,
+                source: '1.6',
+                target: '1.6',
+                includeantruntime: false
+        ) {
+            include(name: classVersionDowngraderSource.name)
+        }
+        ant.java(
+                classname: 'ClassVersionDowngrader',
+                classpath: toolOutputDir.absolutePath,
+                fork: true,
+                failonerror: true
+        ) {
+            arg(value: originalConcentusJar.absolutePath)
+            arg(value: downgradedConcentusJar.absolutePath)
+            arg(value: '50')
+        }
+    }
+}
+
+compileJava.dependsOn prepareBundledConcentus
+
+tasks.withType(JavaCompile) {
+    options.encoding = 'UTF-8'
+}
+
+def legacyAssetsIndexSource = file(System.getenv('APPDATA') + '/.minecraft/assets/indexes/legacy.json')
+def legacyAssetsIndexCache = new File(gradle.gradleUserHomeDir, 'caches/minecraft/assets/indexes/legacy.json')
+def legacyClientJarSource = file(System.getenv('APPDATA') + '/.minecraft/versions/1.6.4/1.6.4.jar')
+def legacyClientJarCache = new File(gradle.gradleUserHomeDir, 'caches/minecraft/net/minecraft/minecraft/1.6.4/minecraft-1.6.4.jar')
+def legacyServerJarCache = new File(gradle.gradleUserHomeDir, 'caches/minecraft/net/minecraft/minecraft_server/1.6.4/minecraft_server-1.6.4.jar')
+def legacyVersionMetadata = new JsonSlurper().parseText(file(System.getenv('APPDATA') + '/.minecraft/versions/1.6.4/1.6.4.json').text)
+
+afterEvaluate {
+    def getAssetsIndexTask = tasks.findByName('getAssetsIndex')
+    if (getAssetsIndexTask != null) {
+        getAssetsIndexTask.actions.clear()
+        getAssetsIndexTask.doLast {
+            if (!legacyAssetsIndexSource.exists()) {
+                throw new GradleException("Missing legacy asset index: ${legacyAssetsIndexSource}")
+            }
+
+            legacyAssetsIndexCache.parentFile.mkdirs()
+            ant.copy(file: legacyAssetsIndexSource, tofile: legacyAssetsIndexCache, overwrite: true)
+        }
+    }
+
+    def getAssetsTask = tasks.findByName('getAssets')
+    if (getAssetsTask != null) {
+        getAssetsTask.index = {
+            net.minecraftforge.gradle.common.version.json.JsonFactory.loadAssetsIndex(legacyAssetsIndexCache)
+        }
+    }
+
+    def downloadClientTask = tasks.findByName('downloadClient')
+    if (downloadClientTask != null) {
+        downloadClientTask.actions.clear()
+        downloadClientTask.doLast {
+            if (!legacyClientJarSource.exists()) {
+                throw new GradleException("Missing legacy client jar: ${legacyClientJarSource}")
+            }
+
+            legacyClientJarCache.parentFile.mkdirs()
+            ant.copy(file: legacyClientJarSource, tofile: legacyClientJarCache, overwrite: true)
+        }
+    }
+
+    def downloadServerTask = tasks.findByName('downloadServer')
+    if (downloadServerTask != null) {
+        downloadServerTask.actions.clear()
+        downloadServerTask.doLast {
+            def serverUrl = legacyVersionMetadata.downloads.server.url
+            legacyServerJarCache.parentFile.mkdirs()
+            legacyServerJarCache.withOutputStream { output ->
+                output << new URL(serverUrl).openStream()
+            }
+        }
+    }
+}
+
+processResources
+{
+    inputs.property 'version', project.version
+    inputs.property 'mcversion', project.minecraft.version
+
+    from(sourceSets.main.resources.srcDirs) {
+        include 'mcmod.info'
+        expand 'version':project.version, 'mcversion':project.minecraft.version
+    }
+
+    from(sourceSets.main.resources.srcDirs) {
+        exclude 'mcmod.info'
+    }
+}
+
+task bundledJar(type: Jar, dependsOn: reobf) {
+    classifier = 'all'
+
+    from(zipTree(jar.archivePath))
+    from(configurations.shade.collect { it.isDirectory() ? it : zipTree(it) }) {
+        exclude 'META-INF/**'
+    }
+}
+
+build.dependsOn bundledJar

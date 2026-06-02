@@ -1,0 +1,18 @@
+[
+  {
+    "modid": "voicechat",
+    "name": "Simple Voice Chat",
+    "description": "Forge 1.6.4 compatibility port focused on core voice transport.",
+    "version": "${version}",
+    "mcversion": "${mcversion}",
+    "url": "",
+    "updateUrl": "",
+    "authors": [
+      "port by Codex"
+    ],
+    "credits": "Original mod by henkelmax",
+    "logoFile": "",
+    "screenshots": [],
+    "dependencies": []
+  }
+]
